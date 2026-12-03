@@ -36,7 +36,7 @@ export const PLATFORMS = {
   },
 
   "hostinger-ssh": {
-    label: "Hostinger (static, SSH releases + symlink rollback)",
+    label: "Hostinger (static, SSH rsync mirror — redeploy to roll back)",
     kind: "hostinger",
     command: "deploy",
     supportsFullDeploy: false, // FTP account/subdomain are manual (no shared-hosting API)

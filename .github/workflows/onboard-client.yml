@@ -51,6 +51,10 @@ on:
         description: "Single-page app? (React/Vue router) — publishes an .htaccess"
         type: boolean
         default: false
+      install_key:
+        description: "Install the platform's shared deploy key into the client repo (SSH only). Untick if the client already added their OWN DEPLOY_SSH_KEY, e.g. a separate hosting account."
+        type: boolean
+        default: true
       via_pr:
         description: "Open a Pull Request instead of writing to the client's main branch"
         type: boolean
@@ -91,6 +95,7 @@ jobs:
           IN_USERNAME: ${{ github.event.inputs.username }}
           IN_PORT: ${{ github.event.inputs.port }}
           IN_AUTH: ${{ github.event.inputs.auth }}
+          IN_INSTALL_KEY: ${{ github.event.inputs.install_key }}
           IN_BUILD: ${{ github.event.inputs.build_command }}
           IN_OUTPUT_DIR: ${{ github.event.inputs.output_dir }}
           IN_SPA: ${{ github.event.inputs.spa }}
@@ -102,6 +107,13 @@ jobs:
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::ONBOARD_TOKEN secret is not set on this repo. Add a token with write access to client repos."
             exit 1
+          fi
+
+          # Client brings their own key: don't hand the tool the shared one, so it neither
+          # overwrites the client's secret nor installs a key for the wrong hosting account.
+          # The tool's prerequisite check then requires DEPLOY_SSH_KEY to already be on the repo.
+          if [ "$IN_INSTALL_KEY" = "false" ]; then
+            unset DEPLOY_SSH_KEY
           fi
 
           # Build the argv as an array so values with spaces are passed safely (no eval).

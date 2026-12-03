@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planDeploy } from "./drivers/cpanel.mjs";
-import { toCommands, renderCommands } from "./executor.mjs";
+import { toCommands, renderCommands, materializeSecrets } from "./executor.mjs";
 
 const conn = {
   host: "server.example-host.com",
@@ -30,12 +30,38 @@ test("ftp creation passes the password from env, never a literal", () => {
   assert.ok(!/password=hunter2|secret/i.test(url));
 });
 
-test("ftps upload uses lftp mirror with $FTP_PASSWORD env ref", () => {
+test("ftps upload uses lftp mirror with a $FTP_PASSWORD placeholder", () => {
   const cmds = toCommands(planDeploy(base), conn);
   const up = cmds.find((c) => c.label.startsWith("upload"));
   assert.equal(up.bin, "lftp");
-  assert.match(up.args.at(-1), /open -u acctuser,\$FTP_PASSWORD/);
-  assert.match(up.args.at(-1), /mirror -R --delete dist public_html\/app/);
+  assert.ok(up.args.includes("acctuser,$FTP_PASSWORD"));
+  const script = up.args[up.args.indexOf("-e") + 1];
+  assert.match(script, /mirror -R --delete dist public_html\/app/);
+  assert.equal(up.args.at(-1), "server.example-host.com");
+});
+
+test("ftps upload connects on the FTP port (21), not cPanel's 2083 API port", () => {
+  const up = toCommands(planDeploy(base), conn).find((c) => c.label.startsWith("upload"));
+  assert.deepEqual(up.args.slice(0, 2), ["-p", "21"]);
+});
+
+test("uapi commands declare their secrets so runPlan can inject them", () => {
+  const cmds = toCommands(planDeploy({ ...base, createFtp: true, ftpUser: "app_ftp" }), conn);
+  const sub = cmds.find((c) => c.label.includes("SubDomain"));
+  const ftp = cmds.find((c) => c.label.includes("Ftp/add_ftp"));
+  assert.deepEqual(sub._secretEnv, ["CPANEL_API_TOKEN"]);
+  assert.deepEqual(ftp._secretEnv, ["CPANEL_API_TOKEN", "FTP_PASSWORD"]);
+});
+
+test("materializing a uapi command injects the token and URL-encodes the password", () => {
+  const cmds = toCommands(planDeploy({ ...base, createFtp: true, ftpUser: "app_ftp" }), conn);
+  const ftp = cmds.find((c) => c.label.includes("Ftp/add_ftp"));
+  const args = materializeSecrets(ftp, { CPANEL_API_TOKEN: "TOK123", FTP_PASSWORD: "p@ss&w=rd 1" });
+  assert.ok(args.includes("Authorization: cpanel acctuser:TOK123"));
+  const url = args.at(-1);
+  assert.ok(url.endsWith("&password=p%40ss%26w%3Drd%201"), url); // & and = must not split the query
+  // the original command still holds placeholders only
+  assert.ok(ftp.args.at(-1).endsWith("password=$FTP_PASSWORD"));
 });
 
 test("verify curls the https subdomain", () => {

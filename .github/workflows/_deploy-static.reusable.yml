@@ -144,11 +144,20 @@ jobs:
             echo "No build step — serving files as-is."
           fi
 
-          # Resolve the output dir: explicit config value wins; otherwise auto-detect what
-          # the build created/changed. Fails clearly if ambiguous (asks to set output_dir).
+          # Resolve the output dir:
+          #  - explicit build.output_dir in the config always wins;
+          #  - NO build (plain HTML): publish the repo's own site files — index.html at the repo
+          #    root (staged into _publish without repo/CI files) or inside public/, dist/, docs/...;
+          #  - a build ran: auto-detect the folder it created/changed (asks for output_dir if unsure).
           if [ -n "$OUT" ]; then
             RESOLVED="$OUT"
             echo "output dir (explicit): $RESOLVED"
+          elif [ -z "$CMD" ]; then
+            RESOLVED=$(node _platform/tools/detect-output.mjs nobuild --stage _publish) || {
+              echo "::error::no build ran and no index.html was found at the repo root or in public/, dist/, build/, out/, _site/, www/, site/ or docs/. Add the site's files there, or set build.output_dir.";
+              exit 1;
+            }
+            echo "output dir (no build): $RESOLVED"
           else
             RESOLVED=$(node _platform/tools/detect-output.mjs resolve --before .before-build.json) || {
               echo "::error::could not auto-detect the build output folder. Set build.output_dir in the config.";
@@ -158,10 +167,15 @@ jobs:
           fi
           echo "output_dir=$RESOLVED" >> "$GITHUB_OUTPUT"
 
-          mkdir -p "$RESOLVED"
-          # Demo safety net ONLY when there is genuinely nothing to serve.
-          if [ -z "$(ls -A "$RESOLVED" 2>/dev/null)" ]; then
-            echo "<h1>atmez-deploy</h1><p>${{ github.sha }}</p>" > "$RESOLVED/index.html"
+          # Never publish an empty or index-less folder. The upload mirrors with --delete, so it
+          # would wipe the live site and replace it with nothing (or a placeholder page).
+          if [ ! -d "$RESOLVED" ] || [ -z "$(ls -A "$RESOLVED" 2>/dev/null)" ]; then
+            echo "::error::output folder '$RESOLVED' is missing or empty; refusing to publish because it would wipe the live site."
+            exit 1
+          fi
+          if [ ! -f "$RESOLVED/index.html" ]; then
+            echo "::error::output folder '$RESOLVED' has no index.html; refusing to publish."
+            exit 1
           fi
 
       # 3b. Preflight gate — verify config + inputs + secrets before deploying. Fails the

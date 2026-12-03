@@ -11,7 +11,8 @@
 //
 // The pure resolver (resolveOutputDir) is separated from IO for unit testing.
 
-import { readdirSync, statSync, readFileSync, existsSync } from "node:fs";
+import { readdirSync, statSync, readFileSync, existsSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { join, relative } from "node:path";
 
 // Preference order for known static output directory names.
 export const KNOWN_OUTPUTS = ["dist", "out", "build", "public", "_site", ".output/public", "www", "site", "output"];
@@ -57,6 +58,63 @@ export function resolveOutputDir({ explicit, before, after }) {
   );
 }
 
+// ---- Sites with NO build step (plain HTML) ----
+// Output detection above works by noticing what a build created. With no build there is
+// nothing to notice, so for these sites we publish the repo's own site files instead.
+
+/** Folders that conventionally hold a ready-to-serve site, in preference order. */
+export const NOBUILD_FOLDERS = ["public", "dist", "build", "out", "_site", "www", "site", "docs"];
+
+/**
+ * Pure: decide what to publish for a no-build site.
+ * - index.html at the repo root  -> publish the root (staged, minus repo/CI files)
+ * - else index.html in a known folder -> publish that folder
+ * - else throw: refusing to guess is safer than publishing the wrong thing.
+ */
+export function resolveNoBuildOutput({ hasRootIndex, foldersWithIndex = [] }) {
+  if (hasRootIndex) return { dir: ".", stage: true, reason: "index.html at the repo root" };
+  const folder = NOBUILD_FOLDERS.find((n) => foldersWithIndex.includes(n));
+  if (folder) return { dir: folder, stage: false, reason: `index.html found in ${folder}/` };
+  throw new Error(
+    `no index.html at the repo root or in ${NOBUILD_FOLDERS.join("/, ")}/. ` +
+      "Put the site's files there, or set build.output_dir in the config.",
+  );
+}
+
+/** Top-level names that belong to the repo / CI, never to the website. */
+const STAGE_EXCLUDE_TOP = new Set([
+  ".git", ".github", ".gitignore", ".gitattributes", "node_modules", "_platform", "_publish",
+  ".before-build.json", ".binfo", "deploy.project.yaml",
+  "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+]);
+
+/** Pure: should this repo-relative path be copied into the published folder? */
+export function shouldStage(relPath) {
+  const parts = String(relPath).split(/[\\/]/).filter(Boolean);
+  if (parts.length === 0) return true;
+  if (parts.some((p) => p === ".git" || p === "node_modules" || p === ".DS_Store")) return false;
+  if (parts.length === 1) {
+    const name = parts[0];
+    if (STAGE_EXCLUDE_TOP.has(name)) return false;
+    if (/^(readme|license|licence|changelog)(\.|$)/i.test(name)) return false;
+  }
+  return true;
+}
+
+/** Copy the site's files from srcRoot into destDir (recreated), skipping repo/CI files. */
+export function stageStatic(srcRoot, destDir) {
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+  // Copy entry by entry: copying srcRoot as a whole into a folder inside it is rejected.
+  for (const entry of readdirSync(srcRoot)) {
+    if (!shouldStage(entry)) continue;
+    cpSync(join(srcRoot, entry), join(destDir, entry), {
+      recursive: true,
+      filter: (src) => shouldStage(relative(srcRoot, src)),
+    });
+  }
+}
+
 /** Snapshot top-level directories with mtimes (used before/after the build). */
 export function snapshotDirs(root = ".") {
   return readdirSync(root, { withFileTypes: true })
@@ -91,7 +149,31 @@ function main() {
     }
     return;
   }
-  process.stderr.write("usage: detect-output.mjs <snapshot|resolve --before <file> [--explicit <dir>]>\n");
+  if (cmd === "nobuild") {
+    // Usage: node tools/detect-output.mjs nobuild [--stage <dir>]   (run from the repo root)
+    const opts = {};
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i].startsWith("--")) opts[rest[i].slice(2)] = rest[++i];
+    }
+    try {
+      const r = resolveNoBuildOutput({
+        hasRootIndex: existsSync("index.html"),
+        foldersWithIndex: NOBUILD_FOLDERS.filter((n) => existsSync(`${n}/index.html`)),
+      });
+      let out = r.dir;
+      if (r.stage) {
+        out = opts.stage || "_publish";
+        stageStatic(".", out);
+      }
+      process.stderr.write(`output dir: ${out} — ${r.reason}\n`);
+      process.stdout.write(out);
+    } catch (e) {
+      process.stderr.write(`error: ${e.message}\n`);
+      process.exit(1);
+    }
+    return;
+  }
+  process.stderr.write("usage: detect-output.mjs <snapshot|resolve --before <file> [--explicit <dir>]|nobuild [--stage <dir>]>\n");
   process.exit(1);
 }
 

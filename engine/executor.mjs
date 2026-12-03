@@ -53,6 +53,34 @@ function serverSetupToCommands(plan, conn, opts = {}) {
 }
 
 /**
+ * Build the lftp command that mirrors a local folder to an FTP server over explicit TLS.
+ * Shared by the static (Hostinger) and cPanel paths. The password is NOT embedded: argv holds
+ * the placeholder "$FTP_PASSWORD" and runPlan substitutes the real value from the environment at
+ * spawn time (materializeSecrets). It is its own argv element (-u), so special characters in
+ * the password need no shell/script quoting.
+ */
+function lftpMirrorCommand({ label, host, port, username, localDir, remoteDir }) {
+  for (const [what, v] of [["localDir", localDir], ["remoteDir", remoteDir]]) {
+    if (!/^[A-Za-z0-9._\/~-]+$/.test(String(v))) {
+      throw new Error(`ftps ${what} has unsupported characters: ${JSON.stringify(v)}`);
+    }
+  }
+  return {
+    label,
+    bin: "lftp",
+    args: [
+      "-p", String(port),
+      "-u", `${username},$FTP_PASSWORD`,
+      "-e",
+      `set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
+        `mirror -R --delete ${localDir} ${remoteDir}; quit`,
+      host,
+    ],
+    _secretEnv: ["FTP_PASSWORD"],
+  };
+}
+
+/**
  * Compile cPanel plans to UAPI curl calls + an upload. cPanel UAPI is reached over HTTPS
  * on port 2083 with an "Authorization: cpanel <user>:<token>" header. The token comes from
  * the CPANEL_API_TOKEN env at run time (never embedded). These are LOCAL curl commands
@@ -76,25 +104,33 @@ function cpanelToCommands(plan, conn, opts = {}) {
         const url = `https://${host}:${port}/execute/${step.module}/${step.func}?${qs}${pwd}`;
         // ignoreIfExists: cPanel returns an error string if it exists; we don't hard-fail.
         const tail = step.ignoreIfExists ? " || true" : "";
+        // The token (header) and password (URL) are placeholders in argv; runPlan swaps in the
+        // real values from the environment at spawn time. The password sits inside a URL, so it
+        // is percent-encoded when substituted.
+        const secrets = ["CPANEL_API_TOKEN", ...(step.passwordFromEnv ? [step.passwordFromEnv] : [])];
         commands.push({
           label: `uapi ${step.module}/${step.func}`,
           bin: "curl",
           args: ["-s", "-H", authHeader, url],
           _appendShell: tail,
+          _secretEnv: secrets,
+          _secretUriEncode: step.passwordFromEnv ? [step.passwordFromEnv] : [],
         });
         break;
       }
       case "upload": {
         if (step.method === "ftps") {
-          commands.push({
-            label: `upload(ftps) -> ${step.docroot}`,
-            bin: "lftp",
-            args: [
-              "-c",
-              `set ftp:ssl-force true; open -u ${conn.username},$FTP_PASSWORD ${host}; ` +
-                `mirror -R --delete ${step.localDir} ${step.docroot}`,
-            ],
-          });
+          // FTP uses its own port (21); conn.port here is cPanel's HTTPS API port (2083).
+          commands.push(
+            lftpMirrorCommand({
+              label: `upload(ftps) -> ${step.docroot}`,
+              host,
+              port: conn.ftpPort ?? 21,
+              username: conn.username,
+              localDir: step.localDir,
+              remoteDir: step.docroot,
+            }),
+          );
         } else {
           // rsync over ssh into the docroot (cPanel hosts that allow SSH)
           const sshCmd = [
@@ -188,28 +224,16 @@ function staticToCommands(plan, conn, opts = {}) {
             args: [...s.args, "-r", `${step.localDir}/.`, `${s.dest}:${step.remoteDir}/`],
           });
         } else {
-          // ftps: lftp mirror over explicit TLS. The password is NOT embedded: the argv holds the
-          // placeholder "$FTP_PASSWORD", and runPlan swaps in the real value from the environment
-          // at spawn time (see materializeSecrets). Passing it as its own argv element (-u) means
-          // special characters in the password need no shell/script quoting.
-          for (const [what, v] of [["localDir", step.localDir], ["remoteDir", step.remoteDir]]) {
-            if (!/^[A-Za-z0-9._\/~-]+$/.test(String(v))) {
-              throw new Error(`ftps ${what} has unsupported characters: ${JSON.stringify(v)}`);
-            }
-          }
-          commands.push({
-            label: `upload(ftps mirror) -> ${step.remoteDir}`,
-            bin: "lftp",
-            args: [
-              "-p", String(conn.port ?? 21),
-              "-u", `${conn.username},$FTP_PASSWORD`,
-              "-e",
-              `set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
-                `mirror -R --delete ${step.localDir} ${step.remoteDir}; quit`,
-              conn.host,
-            ],
-            _secretEnv: ["FTP_PASSWORD"],
-          });
+          commands.push(
+            lftpMirrorCommand({
+              label: `upload(ftps mirror) -> ${step.remoteDir}`,
+              host: conn.host,
+              port: conn.port ?? 21,
+              username: conn.username,
+              localDir: step.localDir,
+              remoteDir: step.remoteDir,
+            }),
+          );
         }
         break;
       }
@@ -402,13 +426,15 @@ function dockerVpsToCommands(plan, conn, opts = {}) {
  */
 export function materializeSecrets(command, env = process.env) {
   const names = command._secretEnv ?? [];
+  const encode = new Set(command._secretUriEncode ?? []);
   let args = command.args;
   for (const name of names) {
     const value = env[name];
     if (value == null || value === "") {
       throw new Error(`secret ${name} is not set in the environment`);
     }
-    args = args.map((a) => a.split(`$${name}`).join(value));
+    const inserted = encode.has(name) ? encodeURIComponent(value) : value;
+    args = args.map((a) => a.split(`$${name}`).join(inserted));
   }
   return args;
 }
