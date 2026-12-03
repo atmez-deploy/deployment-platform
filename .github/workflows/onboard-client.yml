@@ -23,7 +23,7 @@ on:
         description: "Domain the site serves on (e.g. www.clientsite.com)"
         required: true
       webroot:
-        description: "Hosting web folder (blank = domains/<domain>/public_html)"
+        description: "Hosting web folder (SSH: blank = domains/<domain>/public_html. FTPS: REQUIRED, path as the FTP account sees it, e.g. public_html)"
         required: false
       host:
         description: "Hosting host/IP (e.g. 145.223.17.98)"
@@ -32,8 +32,15 @@ on:
         description: "Hosting username (e.g. u443001285)"
         required: true
       port:
-        description: "Hosting SSH port (blank = 22)"
+        description: "Hosting port (blank = 22 for SSH, 21 for FTP)"
         required: false
+      auth:
+        description: "Upload method: ssh_key (default) or ftps (hosting without SSH). FTPS: first add an FTP_PASSWORD secret to the CLIENT repo, and set webroot below."
+        type: choice
+        options:
+          - ssh_key
+          - ftps
+        default: ssh_key
       build_command:
         description: "Build command — LEAVE BLANK to auto-detect (npm/Hugo/Jekyll/plain HTML). Only set to override."
         required: false
@@ -83,6 +90,7 @@ jobs:
           IN_HOST: ${{ github.event.inputs.host }}
           IN_USERNAME: ${{ github.event.inputs.username }}
           IN_PORT: ${{ github.event.inputs.port }}
+          IN_AUTH: ${{ github.event.inputs.auth }}
           IN_BUILD: ${{ github.event.inputs.build_command }}
           IN_OUTPUT_DIR: ${{ github.event.inputs.output_dir }}
           IN_SPA: ${{ github.event.inputs.spa }}
@@ -102,6 +110,7 @@ jobs:
           [ -n "$IN_HOST" ] && ARGS+=(--host "$IN_HOST")
           [ -n "$IN_USERNAME" ] && ARGS+=(--username "$IN_USERNAME")
           [ -n "$IN_PORT" ] && ARGS+=(--port "$IN_PORT")
+          [ -n "$IN_AUTH" ] && ARGS+=(--auth "$IN_AUTH")
 
           # build command: 'none' -> no build (empty string); blank -> tool default
           if [ "$IN_BUILD" = "none" ]; then

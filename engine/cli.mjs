@@ -132,7 +132,7 @@ function run(command, plan, connection) {
     }
     console.log(`# EXECUTING ${command} (${plan.mode})`);
     const res = runPlan(plan, connection, { keyPath, execute: true });
-    if (!res.ok) fail(`step failed: ${res.failedAt}`);
+    if (!res.ok) fail(`step failed: ${res.failedAt}${res.error ? ` (${res.error})` : ""}`);
     console.log("# done");
   } finally {
     cleanup();

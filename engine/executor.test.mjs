@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { planDeploy, planRollback } from "./drivers/static-hostinger.mjs";
-import { toCommands, renderCommands, runPlan } from "./executor.mjs";
+import { toCommands, renderCommands, runPlan, materializeSecrets } from "./executor.mjs";
 
 const conn = {
   host: "1.2.3.4",
@@ -57,16 +57,64 @@ const ftpsConn = {
   transfer: "ftps",
 };
 
-test("ftps deploy compiles to an lftp mirror referencing $FTP_PASSWORD (never a literal)", () => {
+test("ftps deploy compiles to an lftp mirror with a $FTP_PASSWORD placeholder (never a literal)", () => {
   const plan = planDeploy({ connection: ftpsConn, sha: "abc123", localDir: "dist" });
   const cmds = toCommands(plan, ftpsConn);
   assert.equal(cmds.length, 1);
   assert.equal(cmds[0].bin, "lftp");
-  const script = cmds[0].args.at(-1);
-  assert.match(script, /open -u u123,\$FTP_PASSWORD ftp\.example\.com/);
-  assert.match(script, /mirror -R --delete dist public_html/);
-  // the password must be an env reference, not a value
-  assert.ok(!/password123|secret/i.test(script));
+  const a = cmds[0].args;
+  assert.deepEqual(a.slice(0, 4), ["-p", "21", "-u", "u123,$FTP_PASSWORD"]);
+  assert.equal(a.at(-1), "ftp.example.com"); // host is the last argument
+  const script = a[a.indexOf("-e") + 1];
+  assert.match(script, /set ftp:ssl-force true/);
+  assert.match(script, /mirror -R --delete dist public_html; quit/);
+  assert.deepEqual(cmds[0]._secretEnv, ["FTP_PASSWORD"]);
+  // the dry-run render shows the placeholder, never a value
+  assert.ok(renderCommands(cmds).includes("$FTP_PASSWORD"));
+});
+
+test("ftps uses the configured port, not a hardcoded 21", () => {
+  const conn2 = { ...ftpsConn, port: 2121 };
+  const cmds = toCommands(planDeploy({ connection: conn2, localDir: "dist" }), conn2);
+  assert.deepEqual(cmds[0].args.slice(0, 2), ["-p", "2121"]);
+});
+
+test("materializeSecrets swaps the real password in at run time, special characters intact", () => {
+  const cmds = toCommands(planDeploy({ connection: ftpsConn, localDir: "dist" }), ftpsConn);
+  const pw = "p@ss;w0rd $x 'q' \"d\",1";
+  const args = materializeSecrets(cmds[0], { FTP_PASSWORD: pw });
+  assert.equal(args[3], `u123,${pw}`);
+  // the original command is untouched (so a later dry-run render can't leak it)
+  assert.equal(cmds[0].args[3], "u123,$FTP_PASSWORD");
+});
+
+test("materializeSecrets fails clearly when the password is missing", () => {
+  const cmds = toCommands(planDeploy({ connection: ftpsConn, localDir: "dist" }), ftpsConn);
+  assert.throws(() => materializeSecrets(cmds[0], {}), /FTP_PASSWORD is not set/);
+  assert.throws(() => materializeSecrets(cmds[0], { FTP_PASSWORD: "" }), /FTP_PASSWORD is not set/);
+});
+
+test("runPlan with execute stops before spawning when the ftps password is missing", () => {
+  const saved = process.env.FTP_PASSWORD;
+  delete process.env.FTP_PASSWORD;
+  try {
+    const plan = planDeploy({ connection: ftpsConn, localDir: "dist" });
+    const res = runPlan(plan, ftpsConn, { execute: true });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /FTP_PASSWORD is not set/);
+  } finally {
+    if (saved !== undefined) process.env.FTP_PASSWORD = saved;
+  }
+});
+
+test("ftps rejects remote paths with shell/script metacharacters", () => {
+  const bad = { ...ftpsConn, webroot: "public_html; rm -rf /" };
+  assert.throws(() => toCommands(planDeploy({ connection: bad, localDir: "dist" }), bad), /unsupported characters/);
+});
+
+test("commands without declared secrets are not rewritten", () => {
+  const cmds = toCommands(planDeploy({ connection: conn, localDir: "dist" }), conn, { keyPath: "/tmp/k" });
+  assert.deepEqual(materializeSecrets(cmds[0], {}), cmds[0].args);
 });
 
 test("spa deploy: write_local_file compiles to an in-process local write (marked)", () => {

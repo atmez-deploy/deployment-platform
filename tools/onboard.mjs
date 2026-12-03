@@ -171,6 +171,45 @@ async function checkPrerequisites(owner, repo, o) {
   }
   if (o.kind === "service") console.log(`  OK   vps ref: ${o.vpsRef}`);
 
+  // 5: auth-specific inputs. FTP accounts are usually scoped to one folder, so the right
+  // remote path can't be guessed from the domain the way an SSH home directory can. Require it.
+  if (o.kind !== "service" && o.auth === "ftps") {
+    if (!o.webroot) {
+      die(
+        "FTP needs --webroot (the folder path as the FTP account sees it, e.g. 'public_html' or '.').\n" +
+          "  Find it in hPanel -> Files -> FTP Accounts (the account's folder), or log in with an\n" +
+          "  FTP client and note where the site's index file lives.",
+      );
+    }
+    if (!o.host) die("FTP needs --host (the FTP server name from hPanel -> Files -> FTP Accounts).");
+    if (!o.username) die("FTP needs --username (the FTP account name from hPanel -> Files -> FTP Accounts).");
+    console.log(`  OK   ftp target: ${o.username}@${o.host}:${o.port || 21} -> ${o.webroot}`);
+  }
+
+  // 6: the deploy credential must exist by the time the first deploy runs. Either we install
+  // it now (value supplied via env) or it must already be a secret on the client repo.
+  const credName = o.kind !== "service" && o.auth === "ftps" ? "FTP_PASSWORD" : "DEPLOY_SSH_KEY";
+  if (process.env[credName]) {
+    console.log(`  OK   ${credName} will be installed on the repo`);
+  } else {
+    let present;
+    try {
+      present = await gh(`/repos/${owner}/${repo}/actions/secrets/${credName}`);
+    } catch (e) {
+      present = undefined; // can't tell (e.g. token cannot read secrets) — warn, don't block
+      console.log(`  WARN could not check whether ${credName} is already set (${e.message.split("\n")[0]})`);
+    }
+    if (present) {
+      console.log(`  OK   ${credName} is already set on the repo`);
+    } else if (present === null) {
+      die(
+        `${credName} is not set on ${o.repo} and none was supplied to install.\n` +
+          `  Fix: in the client repo go to Settings -> Secrets and variables -> Actions ->\n` +
+          `  New repository secret, name it exactly ${credName}, paste the value, then re-run.`,
+      );
+    }
+  }
+
   console.log("  prerequisites OK.\n");
 }
 
@@ -382,9 +421,10 @@ async function onboardStatic(owner, repo, o, keyCache) {
     DEPLOY_HOST: process.env.DEPLOY_HOST || process.env.FTP_HOST,
     DEPLOY_USERNAME: process.env.DEPLOY_USERNAME || process.env.FTP_USERNAME,
     DEPLOY_WEBROOT: process.env.DEPLOY_WEBROOT || process.env.FTP_WEBROOT,
-    FTP_PASSWORD: process.env.FTP_PASSWORD,
-    DEPLOY_SSH_KEY: process.env.DEPLOY_SSH_KEY,
   };
+  // Install only the credential this auth mode uses; don't leave an unused key on the repo.
+  if (o.auth === "ftps") secretEnv.FTP_PASSWORD = process.env.FTP_PASSWORD;
+  else secretEnv.DEPLOY_SSH_KEY = process.env.DEPLOY_SSH_KEY;
   for (const [name, value] of Object.entries(secretEnv)) {
     await setSecret(owner, repo, name, value, keyCache);
   }
@@ -466,6 +506,9 @@ async function main() {
   if (!o.repo || !o.repo.includes("/")) die("--repo owner/name is required");
   if (!o.domain) die("--domain is required");
   if (!["static", "service"].includes(o.kind)) die("--kind must be 'static' or 'service'");
+  if (o.kind === "static" && !["ssh_key", "ftps"].includes(o.auth)) {
+    die(`--auth must be 'ssh_key' or 'ftps' (got '${o.auth}')`);
+  }
   const [owner, repo] = o.repo.split("/");
 
   if (dryRun) {

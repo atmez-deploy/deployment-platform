@@ -188,15 +188,27 @@ function staticToCommands(plan, conn, opts = {}) {
             args: [...s.args, "-r", `${step.localDir}/.`, `${s.dest}:${step.remoteDir}/`],
           });
         } else {
-          // ftps: delegate to lftp mirror (executor requires FTP_PASSWORD in env at run time)
+          // ftps: lftp mirror over explicit TLS. The password is NOT embedded: the argv holds the
+          // placeholder "$FTP_PASSWORD", and runPlan swaps in the real value from the environment
+          // at spawn time (see materializeSecrets). Passing it as its own argv element (-u) means
+          // special characters in the password need no shell/script quoting.
+          for (const [what, v] of [["localDir", step.localDir], ["remoteDir", step.remoteDir]]) {
+            if (!/^[A-Za-z0-9._\/~-]+$/.test(String(v))) {
+              throw new Error(`ftps ${what} has unsupported characters: ${JSON.stringify(v)}`);
+            }
+          }
           commands.push({
             label: `upload(ftps mirror) -> ${step.remoteDir}`,
             bin: "lftp",
             args: [
-              "-c",
-              `set ftp:ssl-force true; open -u ${conn.username},$FTP_PASSWORD ${conn.host}; ` +
-                `mirror -R --delete ${step.localDir} ${step.remoteDir}`,
+              "-p", String(conn.port ?? 21),
+              "-u", `${conn.username},$FTP_PASSWORD`,
+              "-e",
+              `set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
+                `mirror -R --delete ${step.localDir} ${step.remoteDir}; quit`,
+              conn.host,
             ],
+            _secretEnv: ["FTP_PASSWORD"],
           });
         }
         break;
@@ -382,6 +394,25 @@ function dockerVpsToCommands(plan, conn, opts = {}) {
   return commands;
 }
 
+/**
+ * Swap `$NAME` placeholders in a command's argv for real values from `env`, only for the
+ * names the command declares in `_secretEnv`. Throws if a declared secret is missing so a
+ * deploy fails early with a clear message instead of authenticating with a literal "$NAME".
+ * Pure: returns a new args array and never mutates the command.
+ */
+export function materializeSecrets(command, env = process.env) {
+  const names = command._secretEnv ?? [];
+  let args = command.args;
+  for (const name of names) {
+    const value = env[name];
+    if (value == null || value === "") {
+      throw new Error(`secret ${name} is not set in the environment`);
+    }
+    args = args.map((a) => a.split(`$${name}`).join(value));
+  }
+  return args;
+}
+
 /** Render commands as printable lines (dry run). Never includes secrets. */
 export function renderCommands(commands) {
   return commands.map((c) => `${c.label}\n    $ ${c.bin} ${c.args.join(" ")}`).join("\n");
@@ -410,7 +441,14 @@ export function runPlan(plan, conn, opts = {}) {
         return { ok: false, results, failedAt: c.label };
       }
     }
-    const r = spawnSync(c.bin, c.args, { stdio: "inherit", env: process.env });
+    let args;
+    try {
+      args = materializeSecrets(c, process.env);
+    } catch (e) {
+      results.push({ label: c.label, status: 1, error: e.message });
+      return { ok: false, results, failedAt: c.label, error: e.message };
+    }
+    const r = spawnSync(c.bin, args, { stdio: "inherit", env: process.env });
     results.push({ label: c.label, status: r.status });
     if (r.status !== 0) {
       return { ok: false, results, failedAt: c.label };
