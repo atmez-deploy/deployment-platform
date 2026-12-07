@@ -72,7 +72,7 @@ function lftpMirrorCommand({ label, host, port, username, localDir, remoteDir })
       "-p", String(port),
       "-u", `${username},$FTP_PASSWORD`,
       "-e",
-      `set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
+      `set ssl:verify-certificate no; set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
         `mirror -R --delete ${localDir} ${remoteDir}; quit`,
       host,
     ],
