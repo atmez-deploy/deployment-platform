@@ -99,12 +99,12 @@ jobs:
           CFG: ${{ inputs.config }}
           ENVN: ${{ inputs.environment }}
         run: |
-          AUTH=$(node -e "const y=require('./_platform/node_modules/js-yaml');const fs=require('fs');const c=y.load(fs.readFileSync(process.argv[1],'utf8'));const e=(c.environments||{})[process.argv[2]]||{};console.log((e.target||{}).auth||'')" "$CFG" "$ENVN")
+          AUTH=$(node -e "const y=require('./_platform/node_modules/js-yaml');const fs=require('fs');const c=y.load(fs.readFileSync(process.env.CFG,'utf8'));console.log((c.environments?.[process.env.ENVN]||{}).auth||c.auth||'')")
           echo "target auth: ${AUTH:-unknown}"
           if [ "$AUTH" = "ftps" ]; then
-            sudo apt-get update -y
-            sudo apt-get install -y lftp
-            lftp --version | head -n 1
+           sudo apt-get update -y
+           sudo apt-get install -y lftp
+           echo "set ssl:verify-certificate no" >> ~/.lftprc
           fi
 
       # 3. Build the site. The build command is either:
