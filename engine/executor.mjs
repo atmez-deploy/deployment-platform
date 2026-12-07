@@ -476,9 +476,10 @@ export function runPlan(plan, conn, opts = {}) {
       return { ok: false, results, failedAt: c.label, error: e.message };
     }
     const r = spawnSync(c.bin, args, { stdio: "inherit", env: process.env });
-    results.push({ label: c.label, status: r.status });
+    results.push({ label: c.label, status: r.status, signal: r.signal, error: r.error?.message });
     if (r.status !== 0) {
-      return { ok: false, results, failedAt: c.label };
+      console.error("Command failed:", c.bin, "status:", r.status, "signal:", r.signal, "error:", r.error);
+      return { ok: false, results, failedAt: c.label, error: r.error?.message || `exit ${r.status}` };
     }
   }
   return { ok: true, results };
