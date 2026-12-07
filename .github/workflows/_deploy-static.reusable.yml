@@ -95,17 +95,10 @@ jobs:
       # FTPS deploys upload with lftp, which the GitHub runner does not include. Install it
       # only when this site's config uses FTPS; SSH deploys skip this step entirely.
       - name: Install lftp (FTPS sites only)
-        env:
-          CFG: ${{ inputs.config }}
-          ENVN: ${{ inputs.environment }}
         run: |
-          AUTH=$(node -e "const y=require('./_platform/node_modules/js-yaml');const fs=require('fs');const c=y.load(fs.readFileSync(process.env.CFG,'utf8'));console.log((c.environments?.[process.env.ENVN]||{}).auth||c.auth||'')")
-          echo "target auth: ${AUTH:-unknown}"
-          if [ "$AUTH" = "ftps" ]; then
-           sudo apt-get update -y
-           sudo apt-get install -y lftp
-           echo "set ssl:verify-certificate no" >> ~/.lftprc
-          fi
+          sudo apt-get update -y
+          sudo apt-get install -y lftp
+          echo "set ssl:verify-certificate no" >> ~/.lftprc
 
       # 3. Build the site. The build command is either:
       #    - taken from build.command in the config (explicit override), OR
