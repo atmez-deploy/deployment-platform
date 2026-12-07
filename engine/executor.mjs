@@ -69,11 +69,12 @@ function lftpMirrorCommand({ label, host, port, username, localDir, remoteDir })
     label,
     bin: "lftp",
     args: [
+      "-d",
       "-p", String(port),
       "-u", `${username},$FTP_PASSWORD`,
       "-e",
       `set ssl:verify-certificate no; set ftp:ssl-force true; set ftp:ssl-protect-data true; ` +
-        `mirror -R --delete ${localDir} ${remoteDir}; quit`,
+        `mirror -R --delete ${localDir} .; quit`,
       host,
     ],
     _secretEnv: ["FTP_PASSWORD"],
