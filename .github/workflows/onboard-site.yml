@@ -52,22 +52,14 @@ jobs:
           FTP_WEBROOT: ${{ secrets.SITE_FTP_WEBROOT }}
           DEPLOY_SSH_KEY: ${{ secrets.SITE_DEPLOY_SSH_KEY }}
         run: |
-           DEPLOY_FLAG=""
-           if [ "${{ github.event.inputs.deploy }}" != "true" ]; then DEPLOY_FLAG="--no-deploy"; fi
-           WEBROOT_FLAG=""
-           if [ -n "$FTP_WEBROOT" ]; then WEBROOT_FLAG="--webroot $FTP_WEBROOT"; fi
+           EXTRA_FLAGS=""
+           if [ "${{ github.event.inputs.deploy }}" != "true" ]; then EXTRA_FLAGS="$EXTRA_FLAGS --no-deploy"; fi
+           if [ -n "$FTP_WEBROOT" ]; then EXTRA_FLAGS="$EXTRA_FLAGS --webroot $FTP_WEBROOT"; fi
+           if [ -n "$FTP_HOST" ]; then EXTRA_FLAGS="$EXTRA_FLAGS --host $FTP_HOST"; fi
+           if [ -n "$FTP_USERNAME" ]; then EXTRA_FLAGS="$EXTRA_FLAGS --username $FTP_USERNAME"; fi
            node tools/onboard.mjs \
            --repo "${{ github.event.inputs.repo }}" \
            --domain "${{ github.event.inputs.domain }}" \
            --auth "${{ github.event.inputs.auth }}" \
            --environment "${{ github.event.inputs.environment }}" \
-           $WEBROOT_FLAG \
-           $DEPLOY_FLAG
-           DEPLOY_FLAG=""
-           if [ "${{ github.event.inputs.deploy }}" != "true" ]; then DEPLOY_FLAG="--no-deploy"; fi
-           node tools/onboard.mjs \
-            --repo "${{ github.event.inputs.repo }}" \
-            --domain "${{ github.event.inputs.domain }}" \
-            --auth "${{ github.event.inputs.auth }}" \
-            --environment "${{ github.event.inputs.environment }}" \
-            $DEPLOY_FLAG
+           $EXTRA_FLAGS
